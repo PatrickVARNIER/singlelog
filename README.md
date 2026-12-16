@@ -1,2 +1,2 @@
 # singlelog
-application de gestion de Singles : SingleLog
+application de gestion de Singles : SingleLog.
