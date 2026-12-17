@@ -25,18 +25,28 @@ li{font-size:14px;margin:4px 0}
 <p id="etat">Scannez ou tapez un code-barres.</p>
 <label for="ean">EAN-13</label>
 <div class="r"><input id="ean" inputmode="numeric" autocomplete="off"><button id="ok">Valider</button></div>
-<select id="ed" hidden></select>
 <label>Artiste CD<input id="artiste"></label>
 <label>Titre CD<input id="titre"></label>
 <label>Nombre titres<input id="nb" inputmode="numeric"></label>
 <label>Année<input id="annee" inputmode="numeric"></label>
+<label>Stock<input id="stock"></label>
+<select id="choix"></select>
+<label>Éditions<select id="ed"></select></label>
+<img id="pochette" alt="Pochette" hidden style="display:block;max-width:220px;margin:8px auto">
 <button id="add">Ajouter au LOG</button> <button id="clr">Effacer</button>
 <h3>LOG (<span id="n">0</span>)</h3>
-<button id="exp">Exporter en CSV</button> <button id="vider">Vider la liste</button>
+<button id="exp">Exporter en Excel</button> <button id="vider">Vider la liste</button>
 <ul id="liste"></ul>
+<details><summary>Réglages</summary>
+<label>Jeton Discogs (reste sur cet iPhone)<input id="jeton" type="password" autocomplete="off"></label>
+<label>Reprendre les colonnes de votre SingleLog.xlsx<input id="modele" type="file" accept=".xlsx"></label>
+<p id="cols"></p>
+</details>
 <script src="https://cdn.jsdelivr.net/npm/barcode-detector@3.2.2/dist/iife/ponyfill.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
-const $=id=>document.getElementById(id), champs=['ean','artiste','titre','nb','annee'];
+const $=id=>document.getElementById(id), champs=['ean','artiste','titre','nb','annee','stock'];
+const STOCKS=['Classic rock','Hard rock','Blues, Country, Rockabilly','Indie','Female rock','Soft rock','Grunge','International female singers','International male singers','Eighties','Electro','International pop female singers','Chanteurs francophones','Chanteuses francophones','Compilations','Signed','Lately','French bands','Folk','Raï, Oriental','Classique','RAP','Humour','Variétés','Dark wave','Seen on stage','DVD single','Various','Reggae','Jazz','Maxi singles'].sort((a,b)=>a.localeCompare(b,'fr'));
 const dire=t=>$('etat').textContent=t;
 let log=[], fiches=[], actuel='', precedent='';
 try{log=JSON.parse(localStorage.getItem('singlelog'))||[]}catch(e){}
@@ -48,29 +58,57 @@ function normaliser(c){
   const s=[...c.slice(0,12)].reduce((a,d,i)=>a+d*(i%2?3:1),0);
   return (10-s%10)%10==c[12]?c:null;
 }
-function afficher(f){['artiste','titre','nb','annee'].forEach((k,i)=>$(k).value=f[i])}
-function effacer(){champs.forEach(k=>$(k).value='');$('ed').hidden=true;actuel='';precedent=''}
+function afficher(f){
+  ['artiste','titre','nb','annee'].forEach((k,i)=>$(k).value=f[i]);
+  $('pochette').hidden=!f[4];if(f[4])$('pochette').src=f[4];
+}
+function effacer(){champs.forEach(k=>$(k).value='');$('ed').replaceChildren();$('pochette').hidden=true;actuel='';precedent=''}
 
 async function chercher(saisie){
   const ean=normaliser(saisie);
   if(!ean)return dire('Code invalide (12 ou 13 chiffres).');
   effacer();actuel=ean;$('ean').value=ean;dire('Recherche…');
-  let q='barcode:'+ean;if(ean[0]=='0')q+=' OR barcode:'+ean.slice(1);
+  const codes=[ean].concat(ean[0]=='0'?[ean.slice(1)]:[]);
+  let source='Discogs', note='';
   try{
-    const r=await fetch('https://musicbrainz.org/ws/2/release/?fmt=json&query='+encodeURIComponent(q));
-    if(!r.ok)throw new Error(r.status);
-    const d=await r.json();
+    let res=[];
+    try{res=await discogs(codes)}catch(e){note=' (Discogs inaccessible)'}
+    if(!res.length){source='MusicBrainz';res=await brainz(codes)}
     if(actuel!==ean)return;
-    fiches=(d.releases||[]).map(c=>[
-      (c['artist-credit']||[]).map(a=>a.name+(a.joinphrase||'')).join(''),
-      c.title||'',
-      (c.media||[]).reduce((a,m)=>a+(m['track-count']||0),0)||'',
-      (c.date||'').slice(0,4)]);
-    if(!fiches.length)return dire('CD introuvable : complétez à la main.');
-    $('ed').replaceChildren(...fiches.map((f,i)=>new Option(f.join(' | '),i)));
-    $('ed').hidden=fiches.length<2;afficher(fiches[0]);
-    dire(fiches.length+' fiche(s). Vérifiez puis Ajouter.');
+    fiches=res;
+    if(!fiches.length)return dire('CD introuvable : complétez à la main.'+note);
+    $('ed').replaceChildren(...fiches.map((f,i)=>new Option(f.slice(0,4).join(' | '),i)));
+    afficher(fiches[0]);
+    dire(fiches.length+' édition(s) sur '+source+note+'. Vérifiez puis Ajouter.');
   }catch(e){if(actuel===ean)dire('Erreur de connexion : réessayez avec Valider.')}
+}
+async function json(url){
+  const r=await fetch(url);
+  if(!r.ok)throw new Error(r.status);
+  return r.json();
+}
+async function discogs(codes){
+  const jeton=$('jeton').value.trim();
+  if(!jeton)return [];
+  const t='token='+encodeURIComponent(jeton);
+  for(const c of codes){
+    const d=await json('https://api.discogs.com/database/search?type=release&barcode='+c+'&'+t);
+    if(d.results.length)return Promise.all(d.results.slice(0,5).map(async x=>{
+      const cd=await json(x.resource_url+'?'+t);
+      return [(cd.artists||[]).map(a=>a.name.replace(/ \(\d+\)$/,'')).join(', '),cd.title||'',
+        (cd.tracklist||[]).filter(p=>p.type_==='track').length||'',cd.year||'',x.cover_image];
+    }));
+  }
+  return [];
+}
+async function brainz(codes){
+  const d=await json('https://musicbrainz.org/ws/2/release/?fmt=json&query='+encodeURIComponent(codes.map(c=>'barcode:'+c).join(' OR ')));
+  return (d.releases||[]).map(c=>[
+    (c['artist-credit']||[]).map(a=>a.name+(a.joinphrase||'')).join(''),
+    c.title||'',
+    (c.media||[]).reduce((a,m)=>a+(m['track-count']||0),0)||'',
+    (c.date||'').slice(0,4),
+    'https://coverartarchive.org/release/'+c.id+'/front-250']);
 }
 
 function montrer(){
@@ -91,11 +129,35 @@ $('add').onclick=()=>{
   log.push(l);dire('Ajouté. CD suivant !');effacer();montrer();
 };
 $('vider').onclick=()=>{if(confirm('Vider toute la liste ?')){log=[];montrer()}};
+const DEFAUT=['EAN-13','ARTISTE','Artiste CD','Titre CD','Nombre titres','Année','STOCK'];
+const POSITION={'ean-13':0,'artiste cd':1,'titre cd':2,'nombre titres':3,'année':4,'stock':5};
+const cle=t=>String(t).trim().replace(/\s+/g,' ').toLowerCase();
+let colonnes=DEFAUT;
+function lire(k){try{return localStorage.getItem(k)}catch(e){return null}}
+function garder(k,v){try{localStorage.setItem(k,v)}catch(e){dire('Réglage non mémorisé.')}}
+try{colonnes=JSON.parse(lire('colonnes'))||DEFAUT}catch(e){}
+$('cols').textContent=colonnes.join(' | ');
+$('jeton').value=lire('jeton')||'';
+$('jeton').onchange=e=>garder('jeton',e.target.value.trim());
+$('choix').replaceChildren(new Option('Choisir dans la liste…',''),...STOCKS.map(v=>new Option(v)));
+$('choix').onchange=e=>{if(e.target.value)$('stock').value=e.target.value;e.target.value=''};
+$('modele').onchange=async e=>{
+  try{
+    const wb=XLSX.read(await e.target.files[0].arrayBuffer());
+    const t=XLSX.utils.sheet_to_json(wb.Sheets.LOG,{header:1})[0].map(v=>v==null?'':String(v));
+    if(!t.some(v=>cle(v)==='ean-13'))throw 0;
+    colonnes=t;garder('colonnes',JSON.stringify(t));$('cols').textContent=t.join(' | ');dire('Colonnes reprises.');
+  }catch(x){dire('Fichier non reconnu : onglet LOG avec colonne EAN-13 attendu.')}
+};
 $('exp').onclick=async()=>{
-  const q=v=>'"'+String(v).replace(/^([=+\-@])/,"'$1").replace(/"/g,'""')+'"';
-  const lignes=[['EAN-13','Artiste CD','Titre CD','Nombre titres','Année'].join(';'),
-    ...log.map(l=>['="'+l[0]+'"',...l.slice(1).map(q)].join(';'))];
-  const f=new File(['\ufeff'+lignes.join('\r\n')],'SingleLog.csv',{type:'text/csv'});
+  const lignes=log.map(l=>colonnes.map(t=>{
+    const i=POSITION[cle(t)];const v=i===undefined?'':l[i]||'';
+    return (i===3||i===4)&&/^\d+$/.test(v)?Number(v):v;
+  }));
+  const wb=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([colonnes,...lignes]),'LOG');
+  const f=new File([XLSX.write(wb,{type:'array',bookType:'xlsx'})],'SingleLog_iPhone.xlsx',
+    {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   if(navigator.canShare&&navigator.canShare({files:[f]})){
     try{await navigator.share({files:[f]})}catch(e){}
   }else{
