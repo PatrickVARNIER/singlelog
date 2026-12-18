@@ -32,7 +32,9 @@ li{font-size:14px;margin:4px 0}
 <label>Stock<input id="stock"></label>
 <select id="choix"></select>
 <label>Éditions<select id="ed"></select></label>
-<img id="pochette" alt="Pochette" hidden style="display:block;max-width:220px;margin:8px auto">
+<div style="display:flex;gap:8px;justify-content:center;margin:8px 0">
+<img id="recto" alt="Recto" hidden style="width:48%;max-width:200px">
+<img id="verso" alt="Verso" hidden style="width:48%;max-width:200px"></div>
 <button id="add">Ajouter au LOG</button> <button id="clr">Effacer</button>
 <h3>LOG (<span id="n">0</span>)</h3>
 <button id="exp">Exporter en Excel</button> <button id="vider">Vider la liste</button>
@@ -60,9 +62,21 @@ function normaliser(c){
 }
 function afficher(f){
   ['artiste','titre','nb','annee'].forEach((k,i)=>$(k).value=f[i]);
-  $('pochette').hidden=!f[4];if(f[4])$('pochette').src=f[4];
+  poser(f);
 }
-function effacer(){champs.forEach(k=>$(k).value='');$('ed').replaceChildren();$('pochette').hidden=true;actuel='';precedent=''}
+function poser(f){
+  ['recto','verso'].forEach(k=>{$(k).hidden=true;$(k).removeAttribute('src')});
+  const brainz=f[6]?json('https://coverartarchive.org/release/'+f[6]).then(d=>{
+    const u=t=>{const i=(d.images||[]).find(x=>(x.types||[]).includes(t));return i&&((i.thumbnails||{})['500']||i.image)};
+    return [u('Front'),u('Back')]}).catch(()=>[]):Promise.resolve([f[4],f[5]]);
+  const courant=actuel+'|'+$('ed').value;
+  brainz.then(([r,v])=>{
+    if(courant!==actuel+'|'+$('ed').value)return;
+    [['recto',r],['verso',v]].forEach(([k,u])=>{
+      if(!u)return;const i=$(k);i.onload=()=>{i.hidden=false};i.src=u});
+  });
+}
+function effacer(){champs.forEach(k=>$(k).value='');$('ed').replaceChildren();['recto','verso'].forEach(k=>{$(k).hidden=true;$(k).removeAttribute('src')});actuel='';precedent=''}
 
 async function chercher(saisie){
   const ean=normaliser(saisie);
@@ -96,7 +110,8 @@ async function discogs(codes){
     if(d.results.length)return Promise.all(d.results.slice(0,5).map(async x=>{
       const cd=await json(x.resource_url+'?'+t);
       return [(cd.artists||[]).map(a=>a.name.replace(/ \(\d+\)$/,'')).join(', '),cd.title||'',
-        (cd.tracklist||[]).filter(p=>p.type_==='track').length||'',cd.year||'',x.cover_image];
+        (cd.tracklist||[]).filter(p=>p.type_==='track').length||'',cd.year||'',...(()=>{const im=(cd.images||[]).map(i=>i.uri||i.resource_url).filter(Boolean);
+        if(!im.length&&x.cover_image)im.push(x.cover_image);return [im[0],im[1]]})()];
     }));
   }
   return [];
@@ -107,8 +122,7 @@ async function brainz(codes){
     (c['artist-credit']||[]).map(a=>a.name+(a.joinphrase||'')).join(''),
     c.title||'',
     (c.media||[]).reduce((a,m)=>a+(m['track-count']||0),0)||'',
-    (c.date||'').slice(0,4),
-    'https://coverartarchive.org/release/'+c.id+'/front-250']);
+    (c.date||'').slice(0,4),null,null,c.id]);
 }
 
 function montrer(){
@@ -126,11 +140,12 @@ $('add').onclick=()=>{
   const l=champs.map(k=>$(k).value.trim());l[0]=normaliser(l[0]);
   if(!l[0])return dire('Code-barres manquant ou invalide.');
   if(log.some(x=>x[0]===l[0])&&!confirm('CD déjà dans la liste. Ajouter quand même ?'))return;
+  ['recto','verso'].forEach((k,j)=>{const i=$(k);l[6+j]=!i.hidden&&i.naturalWidth?i.src:''});
   log.push(l);dire('Ajouté. CD suivant !');effacer();montrer();
 };
 $('vider').onclick=()=>{if(confirm('Vider toute la liste ?')){log=[];montrer()}};
-const DEFAUT=['EAN-13','ARTISTE','Artiste CD','Titre CD','Nombre titres','Année','STOCK'];
-const POSITION={'ean-13':0,'artiste cd':1,'titre cd':2,'nombre titres':3,'année':4,'stock':5};
+const DEFAUT=['EAN-13','ARTISTE','Artiste CD','Titre CD','Nombre titres','Année','STOCK','RECTO','VERSO'];
+const POSITION={'ean-13':0,'artiste cd':1,'titre cd':2,'nombre titres':3,'année':4,'stock':5,'recto':6,'verso':7};
 const cle=t=>String(t).trim().replace(/\s+/g,' ').toLowerCase();
 let colonnes=DEFAUT;
 function lire(k){try{return localStorage.getItem(k)}catch(e){return null}}
@@ -150,12 +165,13 @@ $('modele').onchange=async e=>{
   }catch(x){dire('Fichier non reconnu : onglet LOG avec colonne EAN-13 attendu.')}
 };
 $('exp').onclick=async()=>{
-  const lignes=log.map(l=>colonnes.map(t=>{
+  const titres=[...colonnes,...['RECTO','VERSO'].filter(n=>!colonnes.some(t=>cle(t)===cle(n)))];
+  const lignes=log.map(l=>titres.map(t=>{
     const i=POSITION[cle(t)];const v=i===undefined?'':l[i]||'';
     return (i===3||i===4)&&/^\d+$/.test(v)?Number(v):v;
   }));
   const wb=XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([colonnes,...lignes]),'LOG');
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([titres,...lignes]),'LOG');
   const f=new File([XLSX.write(wb,{type:'array',bookType:'xlsx'})],'SingleLog_iPhone.xlsx',
     {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   if(navigator.canShare&&navigator.canShare({files:[f]})){
